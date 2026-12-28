@@ -18,11 +18,47 @@ export interface ProcessFrameResult {
   };
 }
 
+// Temporal EMA state inside the Worker to prevent brightness pumping/flicker.
+interface TemporalState {
+  initialized: boolean;
+  glareWeight: number;
+  fogWeight: number;
+  lowLightWeight: number;
+  fogLow: number;
+  fogScale: number;
+}
+
+const EMA_ALPHA = 0.18;
+const state: TemporalState = {
+  initialized: false,
+  glareWeight: 0,
+  fogWeight: 0,
+  lowLightWeight: 0,
+  fogLow: 0,
+  fogScale: 1,
+};
+
+function ema(prev: number, next: number, alpha = EMA_ALPHA): number {
+  return prev + (next - prev) * alpha;
+}
+
+export function resetTemporalState(): void {
+  state.initialized = false;
+  state.glareWeight = 0;
+  state.fogWeight = 0;
+  state.lowLightWeight = 0;
+  state.fogLow = 0;
+  state.fogScale = 1;
+}
+
 /**
  * Pure TypeScript classical computer vision pipeline designed to run inside a
- * Web Worker with zero external WASM download overhead.
+ * Web Worker as a reliable fallback when WebGL2 shaders are unavailable.
  *
- * Modifies `data` in place for minimal GC pressure.
+ * Includes:
+ * - Road-ROI weighted luminance histogram (lower 65% of frame)
+ * - Fixed ordering: low-light shadow lift runs BEFORE fog histogram calculation
+ * - Temporal EMA smoothing on weights & stretch bounds to prevent flicker
  */
 export function processFrameInPlace(
   data: Uint8ClampedArray,
@@ -46,36 +82,49 @@ export function processFrameInPlace(
   const analysis = analyzeLuminance(data, 4);
   const master = Math.max(0, Math.min(1, config.masterIntensity / 100));
 
-  let glareWeight = 0;
-  let fogWeight = 0;
-  let lowLightWeight = 0;
+  let targetGlare = 0;
+  let targetFog = 0;
+  let targetLowLight = 0;
 
   switch (config.mode) {
     case 'headlight':
-      glareWeight = master * (config.glareSuppression / 100);
+      targetGlare = master * (config.glareSuppression / 100);
       break;
     case 'fog':
-      fogWeight = master * (config.fogContrast / 100);
+      targetFog = master * (config.fogContrast / 100);
       break;
     case 'combined':
-      glareWeight = master * (config.glareSuppression / 100);
-      fogWeight = master * (config.fogContrast / 100);
-      lowLightWeight = master * (config.lowLightBoost / 100);
+      targetGlare = master * (config.glareSuppression / 100);
+      targetFog = master * (config.fogContrast / 100);
+      targetLowLight = master * (config.lowLightBoost / 100);
       break;
     case 'auto': {
-      // Adaptive controller driven by real measured luminance & contrast stats.
-      const brightFactor = Math.min(1, analysis.brightRegionRatio * 8); // strong when >12.5% bright
+      const brightFactor = Math.min(1, analysis.brightRegionRatio * 8);
       const lowContrastFactor = Math.max(0, Math.min(1, (58 - analysis.estimatedContrast) / 38));
       const darkFactor = Math.max(0, Math.min(1, (105 - analysis.meanLuminance) / 75));
 
-      glareWeight = master * (config.glareSuppression / 100) * Math.max(0.2, brightFactor);
-      fogWeight = master * (config.fogContrast / 100) * Math.max(0.15, lowContrastFactor);
-      lowLightWeight = master * (config.lowLightBoost / 100) * Math.max(0.1, darkFactor);
+      targetGlare = master * (config.glareSuppression / 100) * Math.max(0.2, brightFactor);
+      targetFog = master * (config.fogContrast / 100) * Math.max(0.15, lowContrastFactor);
+      targetLowLight = master * (config.lowLightBoost / 100) * Math.max(0.1, darkFactor);
       break;
     }
   }
 
-  // Short-circuit cleanly if no enhancement is active
+  if (!state.initialized) {
+    state.glareWeight = targetGlare;
+    state.fogWeight = targetFog;
+    state.lowLightWeight = targetLowLight;
+    state.initialized = true;
+  } else {
+    state.glareWeight = ema(state.glareWeight, targetGlare);
+    state.fogWeight = ema(state.fogWeight, targetFog);
+    state.lowLightWeight = ema(state.lowLightWeight, targetLowLight);
+  }
+
+  const glareWeight = state.glareWeight;
+  const fogWeight = state.fogWeight;
+  const lowLightWeight = state.lowLightWeight;
+
   if (glareWeight <= 0.001 && fogWeight <= 0.001 && lowLightWeight <= 0.001) {
     return {
       analysis,
@@ -84,40 +133,49 @@ export function processFrameInPlace(
     };
   }
 
-  const glareLut = buildGlareLut(glareWeight);
-  const lowLightLut = buildLowLightLut(lowLightWeight);
-  const fogParams = computeFogStretchParams(data, fogWeight, 4);
-
-  const hasGlare = glareWeight > 0.001;
   const hasLowLight = lowLightWeight > 0.001;
-  const hasFog = fogParams.blend > 0.001;
-  const fogInvBlend = 1 - fogParams.blend;
+  const hasGlare = glareWeight > 0.001;
+
+  // Step 1: Controlled dark-region shadow lift FIRST (so fog histogram matches lifted pixels)
+  if (hasLowLight) {
+    const lowLightLut = buildLowLightLut(lowLightWeight);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = lowLightLut[data[i]];
+      data[i + 1] = lowLightLut[data[i + 1]];
+      data[i + 2] = lowLightLut[data[i + 2]];
+    }
+  }
+
+  // Step 2: Road-ROI fog/haze contrast stretch on the post-lifted frame with EMA smoothing
+  const rawFog = computeFogStretchParams(data, fogWeight, width, height, 4);
+  state.fogLow = ema(state.fogLow, rawFog.lowBound);
+  state.fogScale = ema(state.fogScale, rawFog.scale);
+
+  const fogLow = state.fogLow;
+  const fogScale = state.fogScale;
+  const fogBlend = rawFog.blend;
+  const hasFog = fogBlend > 0.001;
+  const fogInvBlend = 1 - fogBlend;
+
+  // Step 3: Glare highlight roll-off LUT
+  const glareLut = hasGlare ? buildGlareLut(glareWeight) : null;
 
   for (let i = 0; i < data.length; i += 4) {
     let r = data[i];
     let g = data[i + 1];
     let b = data[i + 2];
 
-    // 1. Controlled dark-region shadow lift (preserves bright highlights)
-    if (hasLowLight) {
-      r = lowLightLut[r];
-      g = lowLightLut[g];
-      b = lowLightLut[b];
-    }
-
-    // 2. Experimental fog/haze contrast stretch
     if (hasFog) {
-      const sr = Math.max(0, Math.min(255, (r - fogParams.lowBound) * fogParams.scale));
-      const sg = Math.max(0, Math.min(255, (g - fogParams.lowBound) * fogParams.scale));
-      const sb = Math.max(0, Math.min(255, (b - fogParams.lowBound) * fogParams.scale));
+      const sr = Math.max(0, Math.min(255, (r - fogLow) * fogScale));
+      const sg = Math.max(0, Math.min(255, (g - fogLow) * fogScale));
+      const sb = Math.max(0, Math.min(255, (b - fogLow) * fogScale));
 
-      r = r * fogInvBlend + sr * fogParams.blend;
-      g = g * fogInvBlend + sg * fogParams.blend;
-      b = b * fogInvBlend + sb * fogParams.blend;
+      r = r * fogInvBlend + sr * fogBlend;
+      g = g * fogInvBlend + sg * fogBlend;
+      b = b * fogInvBlend + sb * fogBlend;
     }
 
-    // 3. Experimental bright-region highlight compression (glare roll-off)
-    if (hasGlare) {
+    if (glareLut) {
       const lum = Math.min(255, Math.max(0, Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b)));
       const factor = glareLut[lum];
       if (factor < 1) {

@@ -8,16 +8,22 @@ import { StatusBanner } from './components/StatusBanner';
 import { TelemetryBar } from './components/TelemetryBar';
 import { useCameraStream } from './hooks/useCameraStream';
 import { detectRuntimeCapabilities } from './pipeline/capabilities';
+import { analyzeLuminance } from './pipeline/cv/analyze';
 import { startFrameScheduler } from './pipeline/frameScheduler';
+import { WebGL2Enhancer } from './pipeline/gl/webglEnhancer';
 import type {
   ActiveBackendLabel,
   PipelineMetrics,
   ProcessingConfig,
   ViewMode,
+  VisibilityAnalysis,
 } from './types/pipeline';
 import type { VisionWorkerRequest, VisionWorkerResponse } from './workers/vision.worker';
 
-const MAX_PROCESSING_WIDTH = 640;
+const MAX_WORKER_WIDTH = 640;
+const ANALYSIS_SAMPLE_WIDTH = 160;
+const ANALYSIS_EVERY_N_FRAMES = 6;
+const EMA_ALPHA = 0.18;
 
 const INITIAL_METRICS: PipelineMetrics = {
   fps: null,
@@ -38,24 +44,67 @@ const INITIAL_CONFIG: ProcessingConfig = {
   lowLightBoost: 45,
 };
 
+function computeTargetWeights(config: ProcessingConfig, analysis: VisibilityAnalysis | null) {
+  const master = Math.max(0, Math.min(1, config.masterIntensity / 100));
+  switch (config.mode) {
+    case 'headlight':
+      return { glare: master * (config.glareSuppression / 100), fog: 0, lowLight: 0 };
+    case 'fog':
+      return { glare: 0, fog: master * (config.fogContrast / 100), lowLight: 0 };
+    case 'combined':
+      return {
+        glare: master * (config.glareSuppression / 100),
+        fog: master * (config.fogContrast / 100),
+        lowLight: master * (config.lowLightBoost / 100),
+      };
+    case 'auto': {
+      const a = analysis ?? {
+        meanLuminance: 90,
+        brightRegionRatio: 0.04,
+        shadowRegionRatio: 0.3,
+        estimatedContrast: 45,
+      };
+      const brightFactor = Math.min(1, a.brightRegionRatio * 8);
+      const lowContrastFactor = Math.max(0, Math.min(1, (58 - a.estimatedContrast) / 38));
+      const darkFactor = Math.max(0, Math.min(1, (105 - a.meanLuminance) / 75));
+      return {
+        glare: master * (config.glareSuppression / 100) * Math.max(0.25, brightFactor),
+        fog: master * (config.fogContrast / 100) * Math.max(0.2, lowContrastFactor),
+        lowLight: master * (config.lowLightBoost / 100) * Math.max(0.15, darkFactor),
+      };
+    }
+  }
+}
+
 export default function App() {
   const capabilities = useMemo(() => detectRuntimeCapabilities(), []);
   const camera = useCameraStream(capabilities);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const analysisCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glRef = useRef<WebGL2Enhancer | null>(null);
+  const glFailedRef = useRef(false);
+
   const workerRef = useRef<Worker | null>(null);
   const workerBusyRef = useRef(false);
   const workerDroppedRef = useRef(0);
   const lastWorkerMsRef = useRef<number | null>(null);
   const requestIdRef = useRef(0);
+  const frameCountRef = useRef(0);
+
+  const analysisRef = useRef<VisibilityAnalysis | null>(null);
+  const emaWeightsRef = useRef({ glare: 0.2, fog: 0.2, lowLight: 0.2 });
 
   const viewModeRef = useRef<ViewMode>('enhanced');
   const configRef = useRef<ProcessingConfig>(INITIAL_CONFIG);
+  const facingRef = useRef(camera.facing);
 
   const [viewMode, setViewMode] = useState<ViewMode>('enhanced');
   const [config, setConfig] = useState<ProcessingConfig>(INITIAL_CONFIG);
   const [metrics, setMetrics] = useState<PipelineMetrics>(INITIAL_METRICS);
+  const [analysis, setAnalysis] = useState<VisibilityAnalysis | null>(null);
+  const [usingWebGL2, setUsingWebGL2] = useState(capabilities.hasWebGL2);
 
   useEffect(() => {
     viewModeRef.current = viewMode;
@@ -65,9 +114,32 @@ export default function App() {
     configRef.current = config;
   }, [config]);
 
-  // Create/clean up off-main-thread classical CV Web Worker.
   useEffect(() => {
-    if (!capabilities.hasWebWorker) return;
+    facingRef.current = camera.facing;
+  }, [camera.facing]);
+
+  // Initialize WebGL2 GPU shader enhancer lazily when canvas mounts; fallback to Worker CV if unavailable.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !capabilities.hasWebGL2 || glFailedRef.current) return;
+
+    try {
+      const enhancer = new WebGL2Enhancer(canvas);
+      glRef.current = enhancer;
+      setUsingWebGL2(true);
+      return () => {
+        enhancer.dispose();
+        glRef.current = null;
+      };
+    } catch {
+      glFailedRef.current = true;
+      setUsingWebGL2(false);
+    }
+  }, [capabilities.hasWebGL2]);
+
+  // Create/clean up off-main-thread classical CV Web Worker (fallback when WebGL2 is unavailable).
+  useEffect(() => {
+    if (usingWebGL2 || !capabilities.hasWebWorker) return;
 
     const worker = new Worker(new URL('./workers/vision.worker.ts', import.meta.url), {
       type: 'module',
@@ -78,13 +150,14 @@ export default function App() {
       workerBusyRef.current = false;
       const msg = event.data;
       lastWorkerMsRef.current = msg.processingMs;
+      analysisRef.current = msg.analysis;
 
       if (msg.error || !msg.quality.valid) {
         setMetrics((prev) => ({ ...prev, fallbackActive: true }));
         return;
       }
 
-      if (viewModeRef.current !== 'enhanced') return;
+      if (viewModeRef.current === 'original') return;
 
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -111,7 +184,7 @@ export default function App() {
       workerRef.current = null;
       workerBusyRef.current = false;
     };
-  }, [capabilities.hasWebWorker]);
+  }, [capabilities.hasWebWorker, usingWebGL2]);
 
   // Real frame scheduling loop tied directly to the active HTMLVideoElement stream.
   useEffect(() => {
@@ -120,6 +193,8 @@ export default function App() {
       workerBusyRef.current = false;
       workerDroppedRef.current = 0;
       lastWorkerMsRef.current = null;
+      frameCountRef.current = 0;
+      setAnalysis(null);
       setMetrics(INITIAL_METRICS);
       return;
     }
@@ -127,31 +202,55 @@ export default function App() {
     const stopScheduler = startFrameScheduler({
       video,
       onFrame: (el) => {
-        if (viewModeRef.current !== 'enhanced') return;
+        if (viewModeRef.current === 'original') return;
         if (el.videoWidth === 0 || el.videoHeight === 0) return;
 
-        const worker = workerRef.current;
-        if (!worker) {
-          // Fallback to direct Canvas 2D pass-through if Web Workers are unsupported.
-          const canvas = canvasRef.current;
-          if (!canvas) return;
-          if (canvas.width !== el.videoWidth || canvas.height !== el.videoHeight) {
-            canvas.width = el.videoWidth;
-            canvas.height = el.videoHeight;
+        frameCountRef.current += 1;
+
+        // Primary path: WebGL2 GPU spatial shaders (zero getImageData roundtrip)
+        const glEnhancer = glRef.current;
+        if (glEnhancer && !glFailedRef.current) {
+          // Sample a tiny 160px frame every N frames for real luminance stats & Auto mode
+          if (frameCountRef.current % ANALYSIS_EVERY_N_FRAMES === 1) {
+            const scale = Math.min(1, ANALYSIS_SAMPLE_WIDTH / el.videoWidth);
+            const aw = Math.max(1, Math.round(el.videoWidth * scale));
+            const ah = Math.max(1, Math.round(el.videoHeight * scale));
+            if (!analysisCanvasRef.current) {
+              analysisCanvasRef.current = document.createElement('canvas');
+            }
+            const ac = analysisCanvasRef.current;
+            if (ac.width !== aw || ac.height !== ah) {
+              ac.width = aw;
+              ac.height = ah;
+            }
+            const actx = ac.getContext('2d', { willReadFrequently: true, alpha: false });
+            if (actx) {
+              actx.drawImage(el, 0, 0, aw, ah);
+              const img = actx.getImageData(0, 0, aw, ah);
+              analysisRef.current = analyzeLuminance(img.data, 2);
+            }
           }
-          const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
-          if (!ctx) throw new Error('2D canvas rendering context unavailable');
-          ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+
+          const target = computeTargetWeights(configRef.current, analysisRef.current);
+          const cur = emaWeightsRef.current;
+          cur.glare += (target.glare - cur.glare) * EMA_ALPHA;
+          cur.fog += (target.fog - cur.fog) * EMA_ALPHA;
+          cur.lowLight += (target.lowLight - cur.lowLight) * EMA_ALPHA;
+
+          glEnhancer.render(el, cur, facingRef.current === 'user');
           return;
         }
 
-        // Bounded queue: skip frame if worker is still processing the previous one.
+        // Fallback path: Off-main-thread Classical CV Web Worker
+        const worker = workerRef.current;
+        if (!worker) return;
+
         if (workerBusyRef.current) {
           workerDroppedRef.current += 1;
           return;
         }
 
-        const scale = Math.min(1, MAX_PROCESSING_WIDTH / el.videoWidth);
+        const scale = Math.min(1, MAX_WORKER_WIDTH / el.videoWidth);
         const targetW = Math.max(1, Math.round(el.videoWidth * scale));
         const targetH = Math.max(1, Math.round(el.videoHeight * scale));
 
@@ -168,9 +267,7 @@ export default function App() {
           willReadFrequently: true,
           alpha: false,
         });
-        if (!captureCtx) {
-          throw new Error('Capture 2D context unavailable');
-        }
+        if (!captureCtx) throw new Error('Capture 2D context unavailable');
 
         captureCtx.drawImage(el, 0, 0, targetW, targetH);
         const frame = captureCtx.getImageData(0, 0, targetW, targetH);
@@ -190,11 +287,16 @@ export default function App() {
       },
       onMetrics: (sample) => {
         const currentVideo = camera.videoRef.current;
+        if (analysisRef.current) {
+          setAnalysis(analysisRef.current);
+        }
         setMetrics({
           fps: sample.fps,
           frameIntervalMs: sample.frameIntervalMs,
           processingLatencyMs:
-            viewModeRef.current === 'enhanced' && lastWorkerMsRef.current !== null
+            !usingWebGL2 &&
+            viewModeRef.current !== 'original' &&
+            lastWorkerMsRef.current !== null
               ? lastWorkerMsRef.current
               : sample.processingLatencyMs,
           width: currentVideo?.videoWidth ?? 0,
@@ -212,16 +314,18 @@ export default function App() {
     return () => {
       stopScheduler();
     };
-  }, [camera.status, camera.videoRef]);
+  }, [camera.status, camera.videoRef, usingWebGL2]);
 
   const activeBackend: ActiveBackendLabel =
     camera.status !== 'live'
       ? 'Inactive'
-      : viewMode === 'enhanced' && !metrics.fallbackActive
-        ? capabilities.hasWebWorker
-          ? 'Classical CV (Web Worker)'
-          : 'Canvas 2D (Pass-through)'
-        : 'Video Pass-through';
+      : viewMode === 'original' || metrics.fallbackActive
+        ? 'Video Pass-through'
+        : usingWebGL2
+          ? 'WebGL2 GPU Shaders'
+          : capabilities.hasWebWorker
+            ? 'Classical CV (Web Worker)'
+            : 'Canvas 2D (Pass-through)';
 
   return (
     <div className="safe-pb flex min-h-[100svh] flex-col">
@@ -243,6 +347,7 @@ export default function App() {
           activeDeviceLabel={camera.activeDeviceLabel}
           viewMode={viewMode}
           enhancementMode={config.mode}
+          activeBackend={activeBackend}
           metrics={metrics}
           canSwitchCamera={camera.canSwitchCamera}
           onStartCamera={() => void camera.startCamera()}
@@ -255,6 +360,7 @@ export default function App() {
           activeBackend={activeBackend}
           capabilities={capabilities}
           isLive={camera.status === 'live'}
+          analysis={analysis}
         />
 
         <ControlPanel
@@ -262,6 +368,9 @@ export default function App() {
           onViewModeChange={setViewMode}
           config={config}
           onConfigChange={setConfig}
+          exposureRange={camera.exposureRange}
+          exposureCompensation={camera.exposureCompensation}
+          onExposureChange={(ev) => void camera.setExposureCompensation(ev)}
         />
 
         <PipelineStatusStrip status={camera.status} />

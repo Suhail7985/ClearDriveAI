@@ -1,5 +1,14 @@
-import { Camera, CameraOff, Loader2, RefreshCw, Video } from 'lucide-react';
+import { useRef, useState } from 'react';
+import {
+  Camera,
+  CameraOff,
+  ChevronsLeftRight,
+  Loader2,
+  RefreshCw,
+  Video,
+} from 'lucide-react';
 import type {
+  ActiveBackendLabel,
   CameraFacing,
   CameraStatus,
   EnhancementMode,
@@ -15,6 +24,7 @@ interface CameraViewportProps {
   activeDeviceLabel: string | null;
   viewMode: ViewMode;
   enhancementMode: EnhancementMode;
+  activeBackend: ActiveBackendLabel;
   metrics: PipelineMetrics;
   canSwitchCamera: boolean;
   onStartCamera: () => void;
@@ -37,20 +47,59 @@ export function CameraViewport({
   activeDeviceLabel,
   viewMode,
   enhancementMode,
+  activeBackend,
   metrics,
   canSwitchCamera,
   onStartCamera,
   onStopCamera,
   onSwitchCamera,
 }: CameraViewportProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+  const [splitPct, setSplitPct] = useState(50);
+
   const isLive = status === 'live';
   const isRequesting = status === 'requesting';
-  const showCanvas = isLive && viewMode === 'enhanced' && !metrics.fallbackActive;
+  const isSplit = isLive && viewMode === 'split' && !metrics.fallbackActive;
+  const showFullCanvas = isLive && viewMode === 'enhanced' && !metrics.fallbackActive;
+  const showVideo = isLive && (viewMode === 'original' || isSplit || metrics.fallbackActive);
   const mirrorFeed = isLive && facing === 'user';
+
+  const updateSplitFromClientX = (clientX: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const raw = ((clientX - rect.left) / rect.width) * 100;
+    setSplitPct(Math.max(5, Math.min(95, raw)));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isSplit) return;
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    updateSplitFromClientX(e.clientX);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current || !isSplit) return;
+    updateSplitFromClientX(e.clientX);
+  };
+
+  const handlePointerUp = () => {
+    draggingRef.current = false;
+  };
 
   return (
     <section aria-label="Live camera preview" className="space-y-3">
-      <div className="relative flex min-h-[340px] h-[52svh] max-h-[600px] w-full items-center justify-center overflow-hidden rounded-2xl border border-slate-800/90 bg-[#02050a] shadow-[0_20px_60px_-20px_rgba(0,0,0,0.85)] sm:min-h-[420px]">
+      <div
+        ref={containerRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className={`relative flex min-h-[340px] h-[52svh] max-h-[600px] w-full select-none items-center justify-center overflow-hidden rounded-2xl border border-slate-800/90 bg-[#02050a] shadow-[0_20px_60px_-20px_rgba(0,0,0,0.85)] sm:min-h-[420px] ${
+          isSplit ? 'cursor-ew-resize touch-none' : ''
+        }`}
+      >
         {/* Actual live HTMLVideoElement stream (always mounted for ref stability) */}
         <video
           ref={videoRef}
@@ -58,17 +107,38 @@ export function CameraViewport({
           muted
           autoPlay
           className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-150 ${
-            isLive && !showCanvas ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            showVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
           } ${mirrorFeed ? '-scale-x-100' : ''}`}
         />
 
-        {/* Canvas preview used for Enhanced viewing path (Phase 3: real pass-through + scheduler timing) */}
+        {/* Processed Canvas (WebGL2 GPU shaders or Web Worker CV fallback) */}
         <canvas
           ref={canvasRef}
+          style={isSplit ? { clipPath: `inset(0 0 0 ${splitPct}%)` } : undefined}
           className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-150 ${
-            showCanvas ? 'opacity-100' : 'opacity-0 pointer-events-none'
-          } ${mirrorFeed ? '-scale-x-100' : ''}`}
+            showFullCanvas || isSplit ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          } ${mirrorFeed && activeBackend !== 'WebGL2 GPU Shaders' ? '-scale-x-100' : ''}`}
         />
+
+        {/* Draggable Split-Screen Comparison Divider */}
+        {isSplit && (
+          <>
+            <div
+              className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-sky-400/90 shadow-[0_0_12px_rgba(56,189,248,0.85)]"
+              style={{ left: `${splitPct}%` }}
+            >
+              <div className="absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-sky-300 bg-slate-950/90 text-sky-300 shadow-lg">
+                <ChevronsLeftRight className="h-4 w-4" />
+              </div>
+            </div>
+            <span className="pointer-events-none absolute bottom-12 left-3 z-10 rounded-md border border-slate-500/40 bg-black/65 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-200 backdrop-blur-md">
+              Original
+            </span>
+            <span className="pointer-events-none absolute bottom-12 right-3 z-10 rounded-md border border-sky-400/50 bg-sky-950/75 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-200 backdrop-blur-md">
+              Enhanced
+            </span>
+          </>
+        )}
 
         {/* Subtle automotive viewport corner guides (pure UI framing, NOT fake detections) */}
         {isLive && (
@@ -82,7 +152,7 @@ export function CameraViewport({
 
         {/* Top HUD overlay badges when live */}
         {isLive && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-black/75 via-black/35 to-transparent p-3 sm:p-4">
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-black/75 via-black/35 to-transparent p-3 sm:p-4">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-black/60 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-emerald-300 backdrop-blur-md">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -97,7 +167,9 @@ export function CameraViewport({
               >
                 {viewMode === 'original'
                   ? 'Original Feed'
-                  : `Enhanced · ${MODE_LABELS[enhancementMode]} (Live CV)`}
+                  : viewMode === 'split'
+                    ? `Split · ${MODE_LABELS[enhancementMode]}`
+                    : `Enhanced · ${MODE_LABELS[enhancementMode]}`}
               </span>
             </div>
 
@@ -115,7 +187,7 @@ export function CameraViewport({
 
         {/* Bottom HUD note when live */}
         {isLive && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-2 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-3 sm:p-4">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-wrap items-end justify-between gap-2 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-3 sm:p-4">
             <p className="truncate text-[11px] text-slate-300/90">
               {activeDeviceLabel
                 ? activeDeviceLabel
@@ -125,11 +197,9 @@ export function CameraViewport({
                     ? 'Front camera stream'
                     : 'Active camera stream'}
             </p>
-            {viewMode === 'enhanced' && (
+            {viewMode !== 'original' && (
               <span className="rounded-md border border-sky-400/40 bg-sky-950/75 px-2 py-0.5 text-[10px] font-medium text-sky-200 backdrop-blur-md">
-                {metrics.fallbackActive
-                  ? 'Fallback: Original video'
-                  : 'Web Worker Classical CV'}
+                {metrics.fallbackActive ? 'Fallback: Original video' : activeBackend}
               </span>
             )}
           </div>

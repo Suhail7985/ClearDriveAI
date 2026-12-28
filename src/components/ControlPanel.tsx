@@ -8,13 +8,21 @@ import {
   Sparkles,
   SunMedium,
 } from 'lucide-react';
-import type { EnhancementMode, ProcessingConfig, ViewMode } from '../types/pipeline';
+import type {
+  EnhancementMode,
+  ExposureRange,
+  ProcessingConfig,
+  ViewMode,
+} from '../types/pipeline';
 
 interface ControlPanelProps {
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
   config: ProcessingConfig;
   onConfigChange: (next: ProcessingConfig) => void;
+  exposureRange: ExposureRange | null;
+  exposureCompensation: number;
+  onExposureChange: (ev: number) => void;
 }
 
 const ENHANCEMENT_MODES: Array<{
@@ -95,34 +103,41 @@ export function ControlPanel({
   onViewModeChange,
   config,
   onConfigChange,
+  exposureRange,
+  exposureCompensation,
+  onExposureChange,
 }: ControlPanelProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const selectedModeMeta = ENHANCEMENT_MODES.find((m) => m.id === config.mode);
+
+  const exposurePct = exposureRange
+    ? ((exposureCompensation - exposureRange.min) / (exposureRange.max - exposureRange.min)) * 100
+    : 50;
 
   return (
     <section
       aria-label="Viewing and enhancement controls"
       className="space-y-4 rounded-2xl border border-slate-800/85 bg-slate-950/70 p-4 backdrop-blur-sm sm:p-5"
     >
-      {/* View mode toggle: Original vs Enhanced */}
+      {/* View mode toggle: Original | Split | Enhanced */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-sm font-semibold text-slate-100">Viewing Mode</h2>
           <p className="text-xs text-slate-400">
-            Enhanced runs real-time classical CV inside an off-main-thread Web Worker.
+            Drag the divider in Split mode to compare Original vs Enhanced on the same frame.
           </p>
         </div>
 
         <div
           role="group"
           aria-label="Viewing mode"
-          className="grid grid-cols-2 rounded-xl border border-slate-800 bg-[#070b14] p-1 sm:w-64"
+          className="grid grid-cols-3 rounded-xl border border-slate-800 bg-[#070b14] p-1 sm:w-72"
         >
           <button
             type="button"
             onClick={() => onViewModeChange('original')}
-            className={`min-h-[40px] rounded-lg px-3 text-xs font-semibold transition ${
+            className={`min-h-[40px] rounded-lg px-2.5 text-xs font-semibold transition ${
               viewMode === 'original'
                 ? 'bg-slate-800 text-white shadow'
                 : 'text-slate-400 hover:text-slate-200'
@@ -132,8 +147,19 @@ export function ControlPanel({
           </button>
           <button
             type="button"
+            onClick={() => onViewModeChange('split')}
+            className={`min-h-[40px] rounded-lg px-2.5 text-xs font-semibold transition ${
+              viewMode === 'split'
+                ? 'bg-sky-500/20 text-sky-200 ring-1 ring-inset ring-sky-400/50'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Split
+          </button>
+          <button
+            type="button"
             onClick={() => onViewModeChange('enhanced')}
-            className={`min-h-[40px] rounded-lg px-3 text-xs font-semibold transition ${
+            className={`min-h-[40px] rounded-lg px-2.5 text-xs font-semibold transition ${
               viewMode === 'enhanced'
                 ? 'bg-sky-500/20 text-sky-200 ring-1 ring-inset ring-sky-400/50'
                 : 'text-slate-400 hover:text-slate-200'
@@ -217,25 +243,54 @@ export function ControlPanel({
         />
 
         {showAdvanced && (
-          <div className="grid gap-3 rounded-xl border border-slate-800/80 bg-[#070b14]/90 p-3.5 sm:grid-cols-3">
-            <SliderRow
-              id="glare-intensity"
-              label="Glare Compression"
-              value={config.glareSuppression}
-              onChange={(glareSuppression) => onConfigChange({ ...config, glareSuppression })}
-            />
-            <SliderRow
-              id="fog-intensity"
-              label="Fog Contrast Stretch"
-              value={config.fogContrast}
-              onChange={(fogContrast) => onConfigChange({ ...config, fogContrast })}
-            />
-            <SliderRow
-              id="lowlight-intensity"
-              label="Low-Light Lift"
-              value={config.lowLightBoost}
-              onChange={(lowLightBoost) => onConfigChange({ ...config, lowLightBoost })}
-            />
+          <div className="space-y-3 rounded-xl border border-slate-800/80 bg-[#070b14]/90 p-3.5">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <SliderRow
+                id="glare-intensity"
+                label="Glare Halo Compression"
+                value={config.glareSuppression}
+                onChange={(glareSuppression) => onConfigChange({ ...config, glareSuppression })}
+              />
+              <SliderRow
+                id="fog-intensity"
+                label="Fog Local Contrast"
+                value={config.fogContrast}
+                onChange={(fogContrast) => onConfigChange({ ...config, fogContrast })}
+              />
+              <SliderRow
+                id="lowlight-intensity"
+                label="Low-Light Lift"
+                value={config.lowLightBoost}
+                onChange={(lowLightBoost) => onConfigChange({ ...config, lowLightBoost })}
+              />
+            </div>
+
+            {exposureRange && (
+              <div className="space-y-1.5 border-t border-slate-800/80 pt-3">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="hw-exposure" className="font-medium text-amber-200">
+                    Hardware Camera Exposure (EV)
+                  </label>
+                  <span className="font-mono-num text-amber-300">
+                    {exposureCompensation > 0 ? `+${exposureCompensation.toFixed(1)}` : exposureCompensation.toFixed(1)} EV
+                  </span>
+                </div>
+                <input
+                  id="hw-exposure"
+                  type="range"
+                  min={exposureRange.min}
+                  max={exposureRange.max}
+                  step={exposureRange.step}
+                  value={exposureCompensation}
+                  onChange={(e) => onExposureChange(Number(e.target.value))}
+                  style={{ '--slider-fill': `${exposurePct}%` } as React.CSSProperties}
+                  className="cd-slider"
+                />
+                <p className="text-[11px] text-slate-400">
+                  Lower EV (e.g. -1.0) helps prevent bright oncoming headlights from clipping to pure white before processing.
+                </p>
+              </div>
+            )}
           </div>
         )}
       </div>

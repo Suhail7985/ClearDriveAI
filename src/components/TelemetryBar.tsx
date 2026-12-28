@@ -3,6 +3,7 @@ import type {
   ActiveBackendLabel,
   PipelineMetrics,
   RuntimeCapabilities,
+  VisibilityAnalysis,
 } from '../types/pipeline';
 
 interface TelemetryBarProps {
@@ -10,6 +11,7 @@ interface TelemetryBarProps {
   activeBackend: ActiveBackendLabel;
   capabilities: RuntimeCapabilities;
   isLive: boolean;
+  analysis?: VisibilityAnalysis | null;
 }
 
 export function TelemetryBar({
@@ -17,6 +19,7 @@ export function TelemetryBar({
   activeBackend,
   capabilities,
   isLive,
+  analysis,
 }: TelemetryBarProps) {
   const accelerationStatus = capabilities.hasWebGPU
     ? 'WebGPU API detected'
@@ -70,7 +73,7 @@ export function TelemetryBar({
   ];
 
   return (
-    <section aria-label="Performance metrics and processing backend">
+    <section aria-label="Performance metrics and processing backend" className="space-y-2.5">
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         {items.map((item) => {
           const Icon = item.icon;
@@ -97,6 +100,20 @@ export function TelemetryBar({
           );
         })}
       </div>
+
+      {isLive && analysis && (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl border border-slate-800/70 bg-slate-950/50 px-3.5 py-2 text-[11px] text-slate-400">
+          <span className="font-medium uppercase tracking-wider text-slate-500">
+            Scene Analysis
+          </span>
+          <div className="font-mono-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-300">
+            <span>Luma {analysis.meanLuminance.toFixed(0)}/255</span>
+            <span>Bright {(analysis.brightRegionRatio * 100).toFixed(1)}%</span>
+            <span>Shadow {(analysis.shadowRegionRatio * 100).toFixed(1)}%</span>
+            <span>Contrast σ {analysis.estimatedContrast.toFixed(1)}</span>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

@@ -1,6 +1,7 @@
 /**
- * Experimental fog/haze contrast enhancement using a fast luminance
- * histogram percentile stretch blended with the original signal.
+ * Experimental fog/haze contrast enhancement using a road-ROI weighted
+ * luminance histogram percentile stretch (lower 65% of the frame so bright
+ * sky/streetlights do not dominate road contrast).
  *
  * Helps mild haze and flat night contrast appear clearer on screen.
  * Cannot remove dense opaque fog or invent missing road detail.
@@ -15,6 +16,8 @@ export interface FogStretchParams {
 export function computeFogStretchParams(
   data: Uint8ClampedArray,
   strength01: number,
+  width = 0,
+  height = 0,
   sampleStep = 4,
 ): FogStretchParams {
   const s = Math.max(0, Math.min(1, strength01));
@@ -22,10 +25,14 @@ export function computeFogStretchParams(
     return { lowBound: 0, highBound: 255, scale: 1, blend: 0 };
   }
 
+  // Weight toward the lower 65% (road corridor) when frame dimensions are known.
+  const startRow = width > 0 && height > 0 ? Math.floor(height * 0.35) : 0;
+  const startByte = startRow * width * 4;
+
   const hist = new Uint32Array(256);
   let total = 0;
   const stepBytes = Math.max(1, sampleStep) * 4;
-  for (let i = 0; i < data.length; i += stepBytes) {
+  for (let i = startByte; i < data.length; i += stepBytes) {
     const y = Math.round(0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]);
     hist[y > 255 ? 255 : y] += 1;
     total += 1;

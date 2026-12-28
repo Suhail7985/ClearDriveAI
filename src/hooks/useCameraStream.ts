@@ -3,6 +3,7 @@ import type {
   CameraErrorInfo,
   CameraFacing,
   CameraStatus,
+  ExposureRange,
   RuntimeCapabilities,
   VideoInputDeviceInfo,
 } from '../types/pipeline';
@@ -17,6 +18,9 @@ interface UseCameraStreamResult {
   canSwitchCamera: boolean;
   error: CameraErrorInfo | null;
   resolution: { width: number; height: number };
+  exposureRange: ExposureRange | null;
+  exposureCompensation: number;
+  setExposureCompensation: (ev: number) => Promise<void>;
   startCamera: (options?: { facing?: CameraFacing; deviceId?: string }) => Promise<void>;
   stopCamera: () => void;
   switchCamera: () => Promise<void>;
@@ -90,6 +94,8 @@ export function useCameraStream(capabilities: RuntimeCapabilities): UseCameraStr
   const [devices, setDevices] = useState<VideoInputDeviceInfo[]>([]);
   const [error, setError] = useState<CameraErrorInfo | null>(null);
   const [resolution, setResolution] = useState({ width: 0, height: 0 });
+  const [exposureRange, setExposureRange] = useState<ExposureRange | null>(null);
+  const [exposureCompensation, setExposureCompensationState] = useState(0);
 
   useEffect(() => {
     statusRef.current = status;
@@ -112,6 +118,8 @@ export function useCameraStream(capabilities: RuntimeCapabilities): UseCameraStr
     }
 
     setResolution({ width: 0, height: 0 });
+    setExposureRange(null);
+    setExposureCompensationState(0);
   }, []);
 
   const refreshVideoDevices = useCallback(async () => {
@@ -231,6 +239,37 @@ export function useCameraStream(capabilities: RuntimeCapabilities): UseCameraStr
         setActiveDeviceId(settings.deviceId ?? null);
         setActiveDeviceLabel(videoTrack.label || null);
 
+        // Probe optional Android Chrome hardware exposureCompensation (prevents headlight clipping)
+        if (typeof videoTrack.getCapabilities === 'function') {
+          const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+            exposureCompensation?: { min?: number; max?: number; step?: number };
+          };
+          const ec = caps.exposureCompensation;
+          if (
+            ec &&
+            typeof ec.min === 'number' &&
+            typeof ec.max === 'number' &&
+            ec.max > ec.min
+          ) {
+            setExposureRange({
+              min: ec.min,
+              max: ec.max,
+              step: typeof ec.step === 'number' && ec.step > 0 ? ec.step : 0.1,
+            });
+            const currentSettings = settings as MediaTrackSettings & {
+              exposureCompensation?: number;
+            };
+            setExposureCompensationState(
+              typeof currentSettings.exposureCompensation === 'number'
+                ? currentSettings.exposureCompensation
+                : 0,
+            );
+          } else {
+            setExposureRange(null);
+            setExposureCompensationState(0);
+          }
+        }
+
         videoTrack.onended = () => {
           if (statusRef.current === 'live') {
             stopTracks();
@@ -326,6 +365,19 @@ export function useCameraStream(capabilities: RuntimeCapabilities): UseCameraStr
     };
   }, [stopTracks]);
 
+  const setExposureCompensation = useCallback(async (ev: number) => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    setExposureCompensationState(ev);
+    try {
+      await track.applyConstraints({
+        advanced: [{ exposureCompensation: ev } as MediaTrackConstraintSet],
+      });
+    } catch {
+      // Ignore constraint rejection on devices that advertise capability but disallow live change.
+    }
+  }, []);
+
   const canSwitchCamera = devices.length >= 2 || status === 'live';
 
   return {
@@ -338,6 +390,9 @@ export function useCameraStream(capabilities: RuntimeCapabilities): UseCameraStr
     canSwitchCamera,
     error,
     resolution,
+    exposureRange,
+    exposureCompensation,
+    setExposureCompensation,
     startCamera,
     stopCamera,
     switchCamera,

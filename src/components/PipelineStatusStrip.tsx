@@ -20,8 +20,8 @@ export function PipelineStatusStrip({ status }: PipelineStatusStripProps) {
       state: isLive ? 'active' : 'ready',
     },
     {
-      label: 'Classical CV',
-      detail: isLive ? 'Web Worker active' : 'Ready (on-device)',
+      label: 'WebGL2 / CV',
+      detail: isLive ? 'Spatial GPU active' : 'Ready (on-device)',
       state: isLive ? 'active' : 'ready',
     },
     {

@@ -29,7 +29,7 @@ export interface VideoInputDeviceInfo {
   label: string;
 }
 
-export type ViewMode = 'original' | 'enhanced';
+export type ViewMode = 'original' | 'split' | 'enhanced';
 
 export type EnhancementMode = 'auto' | 'headlight' | 'fog' | 'combined';
 
@@ -41,12 +41,19 @@ export interface ProcessingConfig {
   lowLightBoost: number; // 0..100
 }
 
+export interface ExposureRange {
+  min: number;
+  max: number;
+  step: number;
+}
+
 export type SchedulerType = 'rVFC' | 'rAF' | 'none';
 
 export type ActiveBackendLabel =
   | 'Inactive'
   | 'Video Pass-through'
   | 'Canvas 2D (Pass-through)'
+  | 'WebGL2 GPU Shaders'
   | 'Classical CV (Web Worker)'
   | 'OpenCV.js WASM (Worker)'
   | 'ONNX WebGPU'

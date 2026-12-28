@@ -20,6 +20,7 @@ export interface VisionWorkerResponse {
   buffer: ArrayBuffer;
   processingMs: number;
   analysis: VisibilityAnalysis;
+  appliedWeights: { glare: number; fog: number; lowLight: number };
   quality: FrameQualityResult;
   error?: string;
 }
@@ -40,6 +41,7 @@ self.onmessage = (event: MessageEvent<VisionWorkerRequest>) => {
       buffer: pixels.buffer,
       processingMs,
       analysis: result.analysis,
+      appliedWeights: result.appliedWeights,
       quality: result.quality,
     };
 
@@ -57,6 +59,7 @@ self.onmessage = (event: MessageEvent<VisionWorkerRequest>) => {
         shadowRegionRatio: 0,
         estimatedContrast: 0,
       },
+      appliedWeights: { glare: 0, fog: 0, lowLight: 0 },
       quality: {
         valid: false,
         reason: err instanceof Error ? err.message : 'Worker processing error',
