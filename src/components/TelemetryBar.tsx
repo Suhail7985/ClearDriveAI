@@ -6,12 +6,19 @@ import type {
   VisibilityAnalysis,
 } from '../types/pipeline';
 
+interface AppliedWeightsDisplay {
+  glare: number;
+  fog: number;
+  lowLight: number;
+}
+
 interface TelemetryBarProps {
   metrics: PipelineMetrics;
   activeBackend: ActiveBackendLabel;
   capabilities: RuntimeCapabilities;
   isLive: boolean;
   analysis?: VisibilityAnalysis | null;
+  appliedWeights?: AppliedWeightsDisplay | null;
 }
 
 export function TelemetryBar({
@@ -20,6 +27,7 @@ export function TelemetryBar({
   capabilities,
   isLive,
   analysis,
+  appliedWeights,
 }: TelemetryBarProps) {
   const accelerationStatus = capabilities.hasWebGPU
     ? 'WebGPU API detected'
@@ -101,17 +109,29 @@ export function TelemetryBar({
         })}
       </div>
 
-      {isLive && analysis && (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl border border-slate-800/70 bg-slate-950/50 px-3.5 py-2 text-[11px] text-slate-400">
-          <span className="font-medium uppercase tracking-wider text-slate-500">
-            Scene Analysis
-          </span>
-          <div className="font-mono-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-300">
-            <span>Luma {analysis.meanLuminance.toFixed(0)}/255</span>
-            <span>Bright {(analysis.brightRegionRatio * 100).toFixed(1)}%</span>
-            <span>Shadow {(analysis.shadowRegionRatio * 100).toFixed(1)}%</span>
-            <span>Contrast σ {analysis.estimatedContrast.toFixed(1)}</span>
-          </div>
+      {isLive && (analysis || appliedWeights) && (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border border-slate-800/70 bg-slate-950/50 px-3.5 py-2 text-[11px] text-slate-400">
+          {analysis && (
+            <div className="font-mono-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-300">
+              <span className="font-sans font-medium uppercase tracking-wider text-slate-500">
+                Scene
+              </span>
+              <span>Luma {analysis.meanLuminance.toFixed(0)}</span>
+              <span>Bright {(analysis.brightRegionRatio * 100).toFixed(1)}%</span>
+              <span>Shadow {(analysis.shadowRegionRatio * 100).toFixed(1)}%</span>
+              <span>σ {analysis.estimatedContrast.toFixed(0)}</span>
+            </div>
+          )}
+          {appliedWeights && (
+            <div className="font-mono-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sky-300">
+              <span className="font-sans font-medium uppercase tracking-wider text-slate-500">
+                Applied
+              </span>
+              <span>Glare {Math.round(appliedWeights.glare * 100)}%</span>
+              <span>Fog {Math.round(appliedWeights.fog * 100)}%</span>
+              <span>Low {Math.round(appliedWeights.lowLight * 100)}%</span>
+            </div>
+          )}
         </div>
       )}
     </section>

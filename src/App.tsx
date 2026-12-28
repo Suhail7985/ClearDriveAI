@@ -8,7 +8,7 @@ import { StatusBanner } from './components/StatusBanner';
 import { TelemetryBar } from './components/TelemetryBar';
 import { useCameraStream } from './hooks/useCameraStream';
 import { detectRuntimeCapabilities } from './pipeline/capabilities';
-import { analyzeLuminance } from './pipeline/cv/analyze';
+import { analyzeLuminance, estimateAirlight } from './pipeline/cv/analyze';
 import { startFrameScheduler } from './pipeline/frameScheduler';
 import { WebGL2Enhancer } from './pipeline/gl/webglEnhancer';
 import type {
@@ -37,11 +37,11 @@ const INITIAL_METRICS: PipelineMetrics = {
 };
 
 const INITIAL_CONFIG: ProcessingConfig = {
-  mode: 'auto',
-  masterIntensity: 65,
-  glareSuppression: 65,
-  fogContrast: 55,
-  lowLightBoost: 45,
+  mode: 'combined',
+  masterIntensity: 80,
+  glareSuppression: 85,
+  fogContrast: 80,
+  lowLightBoost: 55,
 };
 
 function computeTargetWeights(config: ProcessingConfig, analysis: VisibilityAnalysis | null) {
@@ -60,17 +60,21 @@ function computeTargetWeights(config: ProcessingConfig, analysis: VisibilityAnal
     case 'auto': {
       const a = analysis ?? {
         meanLuminance: 90,
-        brightRegionRatio: 0.04,
+        brightRegionRatio: 0.05,
         shadowRegionRatio: 0.3,
-        estimatedContrast: 45,
+        estimatedContrast: 42,
       };
-      const brightFactor = Math.min(1, a.brightRegionRatio * 8);
-      const lowContrastFactor = Math.max(0, Math.min(1, (58 - a.estimatedContrast) / 38));
-      const darkFactor = Math.max(0, Math.min(1, (105 - a.meanLuminance) / 75));
+      // Responsive adaptive scaling (avoids crippling effects to <10%)
+      const brightFactor = Math.max(0.5, Math.min(1, 0.45 + a.brightRegionRatio * 7));
+      const lowContrastFactor = Math.max(
+        0.45,
+        Math.min(1, (78 - a.estimatedContrast) / 42),
+      );
+      const darkFactor = Math.max(0.35, Math.min(1, (130 - a.meanLuminance) / 85));
       return {
-        glare: master * (config.glareSuppression / 100) * Math.max(0.25, brightFactor),
-        fog: master * (config.fogContrast / 100) * Math.max(0.2, lowContrastFactor),
-        lowLight: master * (config.lowLightBoost / 100) * Math.max(0.15, darkFactor),
+        glare: master * (config.glareSuppression / 100) * brightFactor,
+        fog: master * (config.fogContrast / 100) * lowContrastFactor,
+        lowLight: master * (config.lowLightBoost / 100) * darkFactor,
       };
     }
   }
@@ -94,7 +98,8 @@ export default function App() {
   const frameCountRef = useRef(0);
 
   const analysisRef = useRef<VisibilityAnalysis | null>(null);
-  const emaWeightsRef = useRef({ glare: 0.2, fog: 0.2, lowLight: 0.2 });
+  const airlightRef = useRef<[number, number, number]>([0.85, 0.87, 0.9]);
+  const emaWeightsRef = useRef({ glare: 0.5, fog: 0.5, lowLight: 0.35 });
 
   const viewModeRef = useRef<ViewMode>('enhanced');
   const configRef = useRef<ProcessingConfig>(INITIAL_CONFIG);
@@ -104,6 +109,11 @@ export default function App() {
   const [config, setConfig] = useState<ProcessingConfig>(INITIAL_CONFIG);
   const [metrics, setMetrics] = useState<PipelineMetrics>(INITIAL_METRICS);
   const [analysis, setAnalysis] = useState<VisibilityAnalysis | null>(null);
+  const [appliedWeights, setAppliedWeights] = useState<{
+    glare: number;
+    fog: number;
+    lowLight: number;
+  } | null>(null);
   const [usingWebGL2, setUsingWebGL2] = useState(capabilities.hasWebGL2);
 
   useEffect(() => {
@@ -151,6 +161,7 @@ export default function App() {
       const msg = event.data;
       lastWorkerMsRef.current = msg.processingMs;
       analysisRef.current = msg.analysis;
+      emaWeightsRef.current = msg.appliedWeights;
 
       if (msg.error || !msg.quality.valid) {
         setMetrics((prev) => ({ ...prev, fallbackActive: true }));
@@ -228,6 +239,13 @@ export default function App() {
               actx.drawImage(el, 0, 0, aw, ah);
               const img = actx.getImageData(0, 0, aw, ah);
               analysisRef.current = analyzeLuminance(img.data, 2);
+              const est = estimateAirlight(img.data, aw, ah);
+              const prevA = airlightRef.current;
+              airlightRef.current = [
+                prevA[0] + (est[0] - prevA[0]) * 0.2,
+                prevA[1] + (est[1] - prevA[1]) * 0.2,
+                prevA[2] + (est[2] - prevA[2]) * 0.2,
+              ];
             }
           }
 
@@ -237,7 +255,16 @@ export default function App() {
           cur.fog += (target.fog - cur.fog) * EMA_ALPHA;
           cur.lowLight += (target.lowLight - cur.lowLight) * EMA_ALPHA;
 
-          glEnhancer.render(el, cur, facingRef.current === 'user');
+          glEnhancer.render(
+            el,
+            {
+              glare: cur.glare,
+              fog: cur.fog,
+              lowLight: cur.lowLight,
+              airlight: airlightRef.current,
+            },
+            facingRef.current === 'user',
+          );
           return;
         }
 
@@ -290,6 +317,7 @@ export default function App() {
         if (analysisRef.current) {
           setAnalysis(analysisRef.current);
         }
+        setAppliedWeights({ ...emaWeightsRef.current });
         setMetrics({
           fps: sample.fps,
           frameIntervalMs: sample.frameIntervalMs,
@@ -361,6 +389,7 @@ export default function App() {
           capabilities={capabilities}
           isLive={camera.status === 'live'}
           analysis={analysis}
+          appliedWeights={viewMode !== 'original' ? appliedWeights : null}
         />
 
         <ControlPanel

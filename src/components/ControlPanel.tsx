@@ -266,14 +266,35 @@ export function ControlPanel({
             </div>
 
             {exposureRange && (
-              <div className="space-y-1.5 border-t border-slate-800/80 pt-3">
-                <div className="flex items-center justify-between text-xs">
+              <div className="space-y-2 border-t border-slate-800/80 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <label htmlFor="hw-exposure" className="font-medium text-amber-200">
                     Hardware Camera Exposure (EV)
                   </label>
-                  <span className="font-mono-num text-amber-300">
-                    {exposureCompensation > 0 ? `+${exposureCompensation.toFixed(1)}` : exposureCompensation.toFixed(1)} EV
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onExposureChange(Math.max(exposureRange.min, -1.0))
+                      }
+                      className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                    >
+                      Night Anti-Glare (-1.0)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onExposureChange(0)}
+                      className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300 transition hover:text-white"
+                    >
+                      Auto (0)
+                    </button>
+                    <span className="font-mono-num ml-1 text-amber-300">
+                      {exposureCompensation > 0
+                        ? `+${exposureCompensation.toFixed(1)}`
+                        : exposureCompensation.toFixed(1)}{' '}
+                      EV
+                    </span>
+                  </div>
                 </div>
                 <input
                   id="hw-exposure"
@@ -287,7 +308,7 @@ export function ControlPanel({
                   className="cd-slider"
                 />
                 <p className="text-[11px] text-slate-400">
-                  Lower EV (e.g. -1.0) helps prevent bright oncoming headlights from clipping to pure white before processing.
+                  Lowering EV prevents oncoming headlights from clipping to pure white before processing.
                 </p>
               </div>
             )}
