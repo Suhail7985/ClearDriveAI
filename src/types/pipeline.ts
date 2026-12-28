@@ -47,6 +47,7 @@ export type ActiveBackendLabel =
   | 'Inactive'
   | 'Video Pass-through'
   | 'Canvas 2D (Pass-through)'
+  | 'Classical CV (Web Worker)'
   | 'OpenCV.js WASM (Worker)'
   | 'ONNX WebGPU'
   | 'ONNX WASM';

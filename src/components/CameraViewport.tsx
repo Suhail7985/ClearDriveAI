@@ -97,7 +97,7 @@ export function CameraViewport({
               >
                 {viewMode === 'original'
                   ? 'Original Feed'
-                  : `Enhanced · ${MODE_LABELS[enhancementMode]} (Pass-through)`}
+                  : `Enhanced · ${MODE_LABELS[enhancementMode]} (Live CV)`}
               </span>
             </div>
 
@@ -126,10 +126,10 @@ export function CameraViewport({
                     : 'Active camera stream'}
             </p>
             {viewMode === 'enhanced' && (
-              <span className="rounded-md border border-amber-400/40 bg-amber-950/75 px-2 py-0.5 text-[10px] font-medium text-amber-200 backdrop-blur-md">
+              <span className="rounded-md border border-sky-400/40 bg-sky-950/75 px-2 py-0.5 text-[10px] font-medium text-sky-200 backdrop-blur-md">
                 {metrics.fallbackActive
                   ? 'Fallback: Original video'
-                  : 'CV filters pending Phase 5'}
+                  : 'Web Worker Classical CV'}
               </span>
             )}
           </div>

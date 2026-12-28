@@ -110,7 +110,7 @@ export function ControlPanel({
         <div>
           <h2 className="text-sm font-semibold text-slate-100">Viewing Mode</h2>
           <p className="text-xs text-slate-400">
-            Enhanced routes live frames through the canvas scheduler (CV filters added in Phase 5).
+            Enhanced runs real-time classical CV inside an off-main-thread Web Worker.
           </p>
         </div>
 
@@ -150,8 +150,8 @@ export function ControlPanel({
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-100">Processing Mode</h2>
-          <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-amber-300">
-            Config Ready · Phase 5
+          <span className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-emerald-300">
+            Live CV Active
           </span>
         </div>
 

@@ -20,9 +20,9 @@ export function PipelineStatusStrip({ status }: PipelineStatusStripProps) {
       state: isLive ? 'active' : 'ready',
     },
     {
-      label: 'OpenCV.js CV',
-      detail: 'Phase 5 pending',
-      state: 'planned',
+      label: 'Classical CV',
+      detail: isLive ? 'Web Worker active' : 'Ready (on-device)',
+      state: isLive ? 'active' : 'ready',
     },
     {
       label: 'ONNX Runtime',
